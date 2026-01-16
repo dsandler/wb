@@ -1,0 +1,95 @@
+#!/bin/bash
+
+function report() {
+    owner=$1 ; shift
+    if [ ! -z "$QUIET" ]; then
+        echo "$owner"
+    else
+        echo "[$owner] $*"
+    fi
+    exit 0
+}
+
+function die() {
+    echo "$*"
+    exit 1
+}
+
+
+QUIET=
+
+if [ -z "$1" ]; then
+    echo "wb: who brought (the dog)"
+    echo "usage: $0 [-q] /path/to/file"
+    exit 1
+fi
+
+case "$1" in
+    -q)
+        QUIET=1
+        shift
+        ;;
+    *)
+        ;;
+esac
+
+# Resolve absolute path AND follow all symlinks to get the "real" path
+FILE_PATH=$(readlink -f "$1")
+
+# Check if the file actually exists
+if [ ! -e "$FILE_PATH" ]; then
+    die "error: not a file: $FILE_PATH"
+fi
+
+# 1. Check DPKG (Debian/Ubuntu)
+if command -v dpkg >/dev/null 2>&1; then
+    OWNER=$(dpkg -S "$FILE_PATH" 2>/dev/null)
+    if [ $? -eq 0 ]; then
+        report dpkg "$OWNER"
+    fi
+fi
+
+# 2. Check RPM (Fedora/CentOS/RHEL)
+if command -v rpm >/dev/null 2>&1; then
+    OWNER=$(rpm -qf "$FILE_PATH" 2>/dev/null)
+    if [ $? -eq 0 ]; then
+        report rpm "$OWNER"
+    fi
+fi
+
+# 3. Check Pacman (Arch)
+if command -v pacman >/dev/null 2>&1; then
+    OWNER=$(pacman -Qo "$FILE_PATH" 2>/dev/null)
+    if [ $? -eq 0 ]; then
+        report pacman "$OWNER"
+    fi
+fi
+
+# 4. Check Homebrew
+if command -v brew >/dev/null 2>&1; then
+    BREW_PREFIX=$(readlink -f $(brew --prefix))
+    if [[ "$FILE_PATH" == "$BREW_PREFIX"* ]]; then
+        FORMULA=$(echo "$FILE_PATH" | sed -n "s#$BREW_PREFIX/Cellar/\([^/]*\)/.*#\1#p")
+        if [ -n "$FORMULA" ]; then
+            report brew "$FORMULA"
+        else
+            report brew "couldn't find a formula but it's in \$BREW_PREFIX ($BREW_PREFIX)"
+        fi
+    fi
+fi
+
+# 5. Check Snap
+if [[ "$FILE_PATH" == /snap/* ]]; then
+    # Snap paths look like /snap/bin/name or /snap/name/version/...
+    SNAP_NAME=$(echo "$FILE_PATH" | cut -d'/' -f3)
+    report snap "$SNAP_NAME"
+fi
+
+# 6. Check Flatpak
+if [[ "$FILE_PATH" == *"flatpak"* ]]; then
+    FLATPAK_DIR=$(flatpak --installations)
+    candidates=$(find "$FLATPAK_DIR/app" -name $(basename $FILE_PATH) | sed -n "s#$FLATPAK_DIR/app/\([^/]*\)/.*#\1#p" | sort -u)
+    report flatpak "file is within a Flatpak directory; candidate paks: $candidates"
+fi
+
+die "error: could not identify an owner"
